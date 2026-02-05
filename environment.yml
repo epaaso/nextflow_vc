@@ -1,0 +1,10 @@
+name: nextflow_variant_calling
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - bwa-mem2
+  - samtools=1.17
+  - bcftools=1.17
+  - fastqc=0.12.1
