@@ -40,32 +40,71 @@ nextflow run main.nf \
 - Debug (when `--dumpFastqRuns true`): `results/debug_manifest_resolved.tsv`, `results/debug_manifest_valid.tsv`, `results/debug_fastq_runs_ok.tsv`, `results/debug_fastq_runs_skipped.tsv`
 - `results/missing_fastqs.tsv` lists FASTQs referenced in the manifest that could not be resolved or found
 - `results/bad_fastqs.tsv` lists FASTQs that failed integrity checks
-- `results/execution_failures.tsv` lists per-run alignment failures
+- `results/execution_failures.tsv` lists per-run FASTQC/alignment failures as:
+  `stage<TAB>sample_id<TAB>run_id<TAB>FAILED<TAB>reason`
 - `results/missing_alignments.tsv` lists samples with missing aligned runs
 
 ## Notes
 
 - Paired-end reads are required. Files without read markers (e.g., `_1`/`_2` or `_R1`/`_R2`) will fail with a clear error.
 - BAM outputs are published as symlinks to avoid extra disk usage.
+- Alignment tasks now keep real nonzero exit statuses in Nextflow logs (`errorStrategy 'ignore'`), while still writing failure rows to `results/execution_failures.tsv`.
 - The first run will build `bwa-mem2` indexes and a `samtools` FASTA index for hg38 inside the Nextflow work directory; this step can take a while. Use `-resume` for subsequent runs.
 
-## Download helper
+## Download helpers
 
-To build the manifest/FASTQ cache, you can use the helper script in `nextflow_admix_structure/scripts/download_hgdp_fastqs.sh`.
+This repo includes FASTQ download utilities in `scripts/`:
+
+- `scripts/download_hgdp_fastqs.sh`: query ENA and build/download FASTQs from HGDP sample IDs (`HGDP*`) or run accessions (`ERR*`).
+- `scripts/download_sra_fastqs.sh`: download FASTQs from SRA directly with `prefetch` + `fasterq-dump` (from run list or `execution_failures.tsv`).
+
+### HGDP/ENA helper
+
+`scripts/download_hgdp_fastqs.sh` writes:
+
+- `<outdir>/meta/fastq_urls.txt`
+- `<outdir>/meta/fastq_manifest.tsv`
+- `<outdir>/fastq/*.fastq.gz` (when `--download` is used)
 
 Examples:
 
 ```bash
-# From sample IDs (HGDP*), as before
-./nextflow_admix_structure/scripts/download_hgdp_fastqs.sh \
-  --samples nextflow_admix_structure/inputs/biaka_hgdp.samples.txt \
+# List URLs only (recommended first)
+./scripts/download_hgdp_fastqs.sh \
+  --samples /path/to/biaka_hgdp.samples.txt \
+  --outdir /datos/migccl/ancestry_refs/BiakaHGDP
+
+# Download from sample IDs (HGDP*)
+./scripts/download_hgdp_fastqs.sh \
+  --samples /path/to/biaka_hgdp.samples.txt \
   --outdir /datos/migccl/ancestry_refs/BiakaHGDP \
   --download --jobs 4 --use-existing-urls --ftp
 
-# From run accessions (ERR*), new
+# Download from run accessions (ERR*)
 printf "ERR757835\nERR757836\n" > /tmp/err_runs.txt
-./nextflow_admix_structure/scripts/download_hgdp_fastqs.sh \
+./scripts/download_hgdp_fastqs.sh \
   --fastqs /tmp/err_runs.txt \
   --outdir /datos/migccl/ancestry_refs/PimaHGDP \
   --download --jobs 2 --use-existing-urls --ftp
+```
+
+### SRA helper
+
+`scripts/download_sra_fastqs.sh` accepts either:
+
+- `--runs <runs.txt>` (one accession per line), or
+- `--execution-failures <failures.tsv>` (reads run IDs from column 3)
+
+Examples:
+
+```bash
+./scripts/download_sra_fastqs.sh \
+  --runs /tmp/err_runs.txt \
+  --outdir /datos/migccl/ancestry_refs/PimaHGDP \
+  --jobs 2
+
+./scripts/download_sra_fastqs.sh \
+  --execution-failures results/execution_failures.tsv \
+  --outdir /datos/migccl/ancestry_refs/PimaHGDP \
+  --jobs 2
 ```

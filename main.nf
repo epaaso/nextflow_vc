@@ -69,6 +69,12 @@ def resolveRealFileRef(def f) {
     }
 }
 
+def resolveOutdirPath(def outdirValue) {
+    def out = outdirValue?.toString() ?: "results"
+    if (out.startsWith("/")) return out
+    return "${workflow.launchDir}/${out}"
+}
+
 workflow {
     def manifestFile = file(params.fastq_manifest)
     if (!manifestFile.exists()) {
@@ -83,6 +89,13 @@ workflow {
     if (!refFasta.exists()) {
         error "ref_fasta not found: ${refFasta}"
     }
+
+    // Keep per-run failure artifacts scoped to the current execution.
+    def failureDir = file("${resolveOutdirPath(params.outdir)}/_failure_records")
+    if (failureDir.exists()) {
+        failureDir.deleteDir()
+    }
+    failureDir.mkdirs()
 
     def sampleFilter = params.sample_id ? params.sample_id.toString().split(/[, ]+/).findAll { it } : []
     def parsedRows = manifestFile.readLines()
@@ -316,22 +329,14 @@ workflow {
 
     def ref_bundle = PREPARE_REF(params.ref_fasta)
 
-    def fastqc_failures = Channel.empty()
     if (skipFastqc) {
         log.info "Skipping FASTQC steps"
     } else {
         FASTQC(fastqRuns_paired)
         FASTQC_SINGLE(fastqRuns_single)
-        fastqc_failures = FASTQC.out[1].mix(FASTQC_SINGLE.out[1])
     }
     ALIGN_BWA(fastqRuns_paired, ref_bundle)
     ALIGN_BWA_SINGLE(fastqRuns_single, ref_bundle)
-
-    // Collect failure logs
-    def all_failures = fastqc_failures
-        .mix(ALIGN_BWA.out[1])
-        .mix(ALIGN_BWA_SINGLE.out[1])
-        .collectFile(name: "execution_failures.tsv", storeDir: params.outdir, newLine: true)
 
     def align_out = ALIGN_BWA.out[0]
         .mix(ALIGN_BWA_SINGLE.out[0])
@@ -384,6 +389,30 @@ workflow {
 
     MERGE_BAMS(bams_by_sample)
     CALL_VARIANTS(MERGE_BAMS.out, ref_bundle)
+}
+
+workflow.onComplete {
+    def outDir = file(resolveOutdirPath(params.outdir))
+    outDir.mkdirs()
+
+    def failureDir = outDir.resolve("_failure_records")
+    def reportFile = outDir.resolve("execution_failures.tsv")
+
+    def lines = []
+    if (failureDir.exists()) {
+        failureDir
+            .listFiles()
+            ?.findAll { it.isFile() && it.name.endsWith(".tsv") }
+            ?.sort { a, b -> a.name <=> b.name }
+            ?.each { f ->
+                f.eachLine { line ->
+                    def trimmed = line?.toString()?.trim()
+                    if (trimmed) lines << trimmed
+                }
+            }
+    }
+
+    reportFile.text = lines ? (lines.join("\n") + "\n") : ""
 }
 
 process PREPARE_REF {
@@ -497,6 +526,7 @@ process FASTQC {
     script:
     def r1_name = read1.getName().replaceAll(/\.f(?:ast)?q(\.gz)?$/, "")
     def r2_name = read2.getName().replaceAll(/\.f(?:ast)?q(\.gz)?$/, "")
+    def failDir = "${resolveOutdirPath(params.outdir)}/_failure_records"
     
     def r1_html = file("${params.outdir}/fastqc/${r1_name}_fastqc.html")
     def r1_zip = file("${params.outdir}/fastqc/${r1_name}_fastqc.zip")
@@ -513,10 +543,17 @@ process FASTQC {
     } else {
         """
         set +e
-        ${params.fastqc} -t ${task.cpus} ${read1} ${read2}
+        ${params.fastqc} -t ${task.cpus} ${read1} ${read2} > fastqc.out 2> fastqc.err
         rc=\$?
         if [ \$rc -ne 0 ]; then
-            echo "FASTQC\t${sample}\t${run}\tFAILED" > fastqc_fail.tsv
+            reason=\$(awk 'NF{line=\$0} END{print line}' fastqc.err | tr '\\t' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ \$//')
+            if [ -z "\$reason" ]; then
+                reason="exit_\${rc}"
+            fi
+            reason=\$(printf '%s' "\$reason" | cut -c1-300)
+            printf "FASTQC\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > fastqc_fail.tsv
+            mkdir -p '${failDir}'
+            printf "FASTQC\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > '${failDir}/FASTQC.${sample}.${run}.tsv'
         fi
         exit 0
         """
@@ -536,6 +573,7 @@ process FASTQC_SINGLE {
 
     script:
     def r1_name = read1.getName().replaceAll(/\.f(?:ast)?q(\.gz)?$/, "")
+    def failDir = "${resolveOutdirPath(params.outdir)}/_failure_records"
     
     def r1_html = file("${params.outdir}/fastqc/${r1_name}_fastqc.html")
     def r1_zip = file("${params.outdir}/fastqc/${r1_name}_fastqc.zip")
@@ -548,10 +586,17 @@ process FASTQC_SINGLE {
     } else {
         """
         set +e
-        ${params.fastqc} -t ${task.cpus} ${read1}
+        ${params.fastqc} -t ${task.cpus} ${read1} > fastqc.out 2> fastqc.err
         rc=\$?
         if [ \$rc -ne 0 ]; then
-            echo "FASTQC\t${sample}\t${run}\tFAILED" > fastqc_fail.tsv
+            reason=\$(awk 'NF{line=\$0} END{print line}' fastqc.err | tr '\\t' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ \$//')
+            if [ -z "\$reason" ]; then
+                reason="exit_\${rc}"
+            fi
+            reason=\$(printf '%s' "\$reason" | cut -c1-300)
+            printf "FASTQC\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > fastqc_fail.tsv
+            mkdir -p '${failDir}'
+            printf "FASTQC\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > '${failDir}/FASTQC.${sample}.${run}.tsv'
         fi
         exit 0
         """
@@ -561,6 +606,7 @@ process FASTQC_SINGLE {
 process ALIGN_BWA {
     tag "${sample}:${run}"
     publishDir "${params.outdir}/align", mode: 'symlink'
+    errorStrategy 'ignore'
 
     input:
     tuple val(sample), val(run), path(read1), path(read2)
@@ -573,6 +619,7 @@ process ALIGN_BWA {
     script:
     def out_bam = file("${params.outdir}/align/${sample}.${run}.bam")
     def out_bai = file("${params.outdir}/align/${sample}.${run}.bam.bai")
+    def failDir = "${resolveOutdirPath(params.outdir)}/_failure_records"
     def resolveRealFile = { f ->
         try {
             def p = (f instanceof java.nio.file.Path) ? f : f.toPath()
@@ -596,16 +643,27 @@ process ALIGN_BWA {
     } else {
         """
         set +e
+        set -o pipefail
         (${params.bwa} mem -t ${task.cpus} -R '@RG\\tID:${run}\\tSM:${sample}\\tPL:ILLUMINA' \
             ${ref_dir}/genome.fa ${read1} ${read2} | \
-            ${params.samtools} sort -@ ${task.cpus} -o ${sample}.${run}.bam && \
-        ${params.samtools} index -@ ${task.cpus} ${sample}.${run}.bam)
+            ${params.samtools} sort -@ ${task.cpus} -o ${sample}.${run}.bam) 2> >(tee align.err >&2)
         rc=\$?
-        if [ \$rc -ne 0 ]; then
-            echo "ALIGN\t${sample}\t${run}\tFAILED" > align_fail.tsv
-            rm -f ${sample}.${run}.bam ${sample}.${run}.bam.bai
+        if [ \$rc -eq 0 ]; then
+            ${params.samtools} index -@ ${task.cpus} ${sample}.${run}.bam 2>> align.err
+            rc=\$?
         fi
-        exit 0
+        if [ \$rc -ne 0 ]; then
+            reason=\$(awk 'NF{line=\$0} END{print line}' align.err | tr '\\t' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ \$//')
+            if [ -z "\$reason" ]; then
+                reason="exit_\${rc}"
+            fi
+            reason=\$(printf '%s' "\$reason" | cut -c1-300)
+            printf "ALIGN\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > align_fail.tsv
+            mkdir -p '${failDir}'
+            printf "ALIGN\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > '${failDir}/ALIGN.${sample}.${run}.tsv'
+            rm -f ${sample}.${run}.bam ${sample}.${run}.bam.bai
+            exit \$rc
+        fi
         """
     }
 }
@@ -613,6 +671,7 @@ process ALIGN_BWA {
 process ALIGN_BWA_SINGLE {
     tag "${sample}:${run}"
     publishDir "${params.outdir}/align", mode: 'symlink'
+    errorStrategy 'ignore'
 
     input:
     tuple val(sample), val(run), path(read1)
@@ -625,6 +684,7 @@ process ALIGN_BWA_SINGLE {
     script:
     def out_bam = file("${params.outdir}/align/${sample}.${run}.bam")
     def out_bai = file("${params.outdir}/align/${sample}.${run}.bam.bai")
+    def failDir = "${resolveOutdirPath(params.outdir)}/_failure_records"
     def resolveRealFile = { f ->
         try {
             def p = (f instanceof java.nio.file.Path) ? f : f.toPath()
@@ -648,16 +708,27 @@ process ALIGN_BWA_SINGLE {
     } else {
         """
         set +e
+        set -o pipefail
         (${params.bwa} mem -t ${task.cpus} -R '@RG\\tID:${run}\\tSM:${sample}\\tPL:ILLUMINA' \
             ${ref_dir}/genome.fa ${read1} | \
-            ${params.samtools} sort -@ ${task.cpus} -o ${sample}.${run}.bam && \
-        ${params.samtools} index -@ ${task.cpus} ${sample}.${run}.bam)
+            ${params.samtools} sort -@ ${task.cpus} -o ${sample}.${run}.bam) 2> >(tee align.err >&2)
         rc=\$?
-        if [ \$rc -ne 0 ]; then
-            echo "ALIGN\t${sample}\t${run}\tFAILED" > align_fail.tsv
-            rm -f ${sample}.${run}.bam ${sample}.${run}.bam.bai
+        if [ \$rc -eq 0 ]; then
+            ${params.samtools} index -@ ${task.cpus} ${sample}.${run}.bam 2>> align.err
+            rc=\$?
         fi
-        exit 0
+        if [ \$rc -ne 0 ]; then
+            reason=\$(awk 'NF{line=\$0} END{print line}' align.err | tr '\\t' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ \$//')
+            if [ -z "\$reason" ]; then
+                reason="exit_\${rc}"
+            fi
+            reason=\$(printf '%s' "\$reason" | cut -c1-300)
+            printf "ALIGN\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > align_fail.tsv
+            mkdir -p '${failDir}'
+            printf "ALIGN\\t${sample}\\t${run}\\tFAILED\\t%s\\n" "\$reason" > '${failDir}/ALIGN.${sample}.${run}.tsv'
+            rm -f ${sample}.${run}.bam ${sample}.${run}.bam.bai
+            exit \$rc
+        fi
         """
     }
 }
