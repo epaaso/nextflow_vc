@@ -21,7 +21,7 @@ The manifest can contain URLs (ftp/http). The pipeline maps the URL basename to 
 ## Defaults (aligned to current data layout)
 
 - `--fastq_manifest /datos/migccl/ancestry_refs/BiakaHGDP/meta/fastq_manifest.tsv`
-- `--ref_fasta /datos/migccl/exposoma_fusion/fastqs/arriba_refs/GRCh38.primary_assembly.genome.fa`
+- `--ref_fasta /datos/migccl/arriba_refs/GRCh38.primary_assembly.genome.fa`
 
 ## Run (example single-sample test)
 
@@ -98,7 +98,8 @@ printf "ERR757835\nERR757836\n" > /tmp/err_runs.txt
 Examples:
 
 ```bash
-./scripts/download_sra_fastqs.sh \
+./scripts/
+.sh \
   --runs /tmp/err_runs.txt \
   --outdir /datos/migccl/ancestry_refs/PimaHGDP \
   --jobs 2

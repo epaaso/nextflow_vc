@@ -9,7 +9,7 @@ nextflow.enable.dsl=2
 
 params.fastq_manifest = "/datos/migccl/ancestry_refs/BiakaHGDP/meta/fastq_manifest.tsv"
 params.fastq_dir = null
-params.ref_fasta = "/datos/migccl/exposoma_fusion/fastqs/arriba_refs/GRCh38.primary_assembly.genome.fa"
+params.ref_fasta = "/datos/migccl/arriba_refs/GRCh38.primary_assembly.genome.fa"
 params.outdir = "results"
 params.sample_id = null
 params.bwa = "bwa-mem2"
