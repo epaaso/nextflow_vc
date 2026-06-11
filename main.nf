@@ -75,6 +75,15 @@ def resolveOutdirPath(def outdirValue) {
     return "${workflow.launchDir}/${out}"
 }
 
+def unwrapSingleValue(def value) {
+    def current = value
+    while (current instanceof Collection && !(current instanceof CharSequence)) {
+        if (current.size() != 1) return current
+        current = current[0]
+    }
+    return current
+}
+
 workflow {
     def manifestFile = file(params.fastq_manifest)
     if (!manifestFile.exists()) {
@@ -241,11 +250,11 @@ workflow {
                     return tuple("skip", sample, run, "mixed_numbered_and_unnumbered", read1s.size(), read2s.size(), singles.size(), files.collect { it.getName() }.join(","))
                 }
                 if (read1s.size() == 1 && read2s.size() == 1 && singles.isEmpty()) {
-                    return tuple("ok", sample, run, "paired", read1s[0], read2s[0])
+                    return tuple("ok", sample, run, "paired", unwrapSingleValue(read1s[0]), unwrapSingleValue(read2s[0]))
                 }
                 if (read1s.isEmpty() && read2s.isEmpty() && singles.size() == 1) {
                     log.warn "Treating ${sample} ${run} as single-end: ${singles[0].getName()}"
-                    return tuple("ok", sample, run, "single", singles[0], null)
+                    return tuple("ok", sample, run, "single", unwrapSingleValue(singles[0]), null)
                 }
                 if (read1s.size() > 1 || read2s.size() > 1) {
                     log.warn "Skipping ${sample} ${run}: multiple R1/R2 files (R1=${read1s.size()} R2=${read2s.size()})"
@@ -327,7 +336,7 @@ workflow {
         .filter { it[2] == "single" }
         .map { sample, run, layout, read1, read2 -> tuple(sample, run, read1) }
 
-    def ref_bundle = PREPARE_REF(params.ref_fasta)
+    def ref_bundle = PREPARE_REF(params.ref_fasta).map { ref_dir -> unwrapSingleValue(ref_dir) }
 
     if (skipFastqc) {
         log.info "Skipping FASTQC steps"
